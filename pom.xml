@@ -27,6 +27,7 @@
     <modules>
         <module>kv-common</module>
         <module>kv-store</module>
-        <!-- Person 2-4 will add their modules here later -->
+        <module>leaderless-service</module>
+      <!-- Person 2-4 will add their modules here later -->
     </modules>
 </project>
