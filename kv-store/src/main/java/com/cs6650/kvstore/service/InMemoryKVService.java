@@ -7,15 +7,26 @@ import com.cs6650.kvcommon.dto.ReplicateRequest;
 import com.cs6650.kvcommon.exception.KeyNotFoundException;
 import com.cs6650.kvcommon.model.KVEntry;
 import com.cs6650.kvcommon.service.KVService;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * This class implements the shared KVService interface, and also
+ * exposes uptimeMs() and nodeId() as extra helpers for health/debug.
+ */
+@Slf4j
 @Service
 public class InMemoryKVService implements KVService {
 
     private final long startedAt = System.currentTimeMillis();
-    private static final String NODE_ID = "kv-store-node-1"; // TODO: inject from env/config
+    private final String nodeId;
+
+    public InMemoryKVService(@Value("${NODE_ID:kv-store-node-1}") String nodeId) {
+        this.nodeId = nodeId;
+    }
 
     // key -> KVEntry (value+version+timestamp)
     private final ConcurrentHashMap<String, KVEntry> storage = new ConcurrentHashMap<>();
@@ -32,7 +43,7 @@ public class InMemoryKVService implements KVService {
             // Reuse existing entry object if you prefer; here we create a fresh one
             KVEntry e = new KVEntry(k, value);
             e.setVersion(nextVersion);
-            e.setLastModifiedBy(NODE_ID);
+            e.setLastModifiedBy(nodeId);
             // If KVEntry has setTimestamp(long), set it; otherwise we'll use `now` for the response
             try {
                 e.setTimestamp(now);
@@ -49,7 +60,7 @@ public class InMemoryKVService implements KVService {
                 .value(updated.getValue())
                 .version(updated.getVersion())
                 .timestamp(ts)
-                .node(NODE_ID)
+                .node(nodeId)
                 .build();
     }
 
@@ -64,7 +75,7 @@ public class InMemoryKVService implements KVService {
                 .value(entry.getValue())
                 .version(entry.getVersion())
                 .timestamp(ts)
-                .node(NODE_ID)
+                .node(nodeId)
                 .build();
     }
 
@@ -74,6 +85,12 @@ public class InMemoryKVService implements KVService {
         return get(key);
     }
 
+    /**
+     * Apply an update that came from a remote peer (leader or coordinator).
+     * We always keep the highest version we have seen for a given key.
+     *
+     * Returns true if we actually changed state, false if we ignored a stale replica.
+     */
     @Override
     public boolean applyReplica(ReplicateRequest req) {
         final String key = req.getKey();
@@ -89,7 +106,7 @@ public class InMemoryKVService implements KVService {
             // Accept incoming state exactly as provided (value + version)
             KVEntry e = new KVEntry(k, value);
             e.setVersion(incomingVer);
-            e.setLastModifiedBy(req.getOriginId() != null ? req.getOriginId() : NODE_ID);
+            e.setLastModifiedBy(req.getOriginId() != null ? req.getOriginId() : nodeId);
             try { e.setTimestamp(now); } catch (Throwable ignore) {}
             return e;
         });
@@ -101,6 +118,6 @@ public class InMemoryKVService implements KVService {
     }
 
     public String nodeId() {
-        return NODE_ID;
+        return nodeId;
     }
 }

@@ -11,6 +11,7 @@ import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -23,7 +24,9 @@ import org.springframework.web.bind.annotation.*;
 public class KVController {
 
     private final KVService kvService;
-    private static final String NODE_ID = "kv-store-node-1"; // or inject via @Value
+
+    @Value("${NODE_ID:kv-store-node-1}")
+    private String nodeId;
 
     // Context path is /v1 via application.properties, so method-level paths start at /...
 
@@ -50,7 +53,7 @@ public class KVController {
                 r.getKey(),
                 r.getValue(),
                 r.getVersion(),
-                NODE_ID // field name `nodeId` per spec
+                nodeId // field name `nodeId` per spec
         );
         return ResponseEntity.ok(out);
     }
