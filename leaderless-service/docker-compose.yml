@@ -1,0 +1,166 @@
+version: "3.9"
+
+services:
+  # ===== Node 1 =====
+  kv1:
+    image: kv-store:latest
+    container_name: kv1
+    environment:
+      - SERVER_PORT=8081
+      - SERVER_ADDRESS=0.0.0.0
+      - NODE_ID=kv-store-node-1
+    expose: ["8081"]
+    networks: [kv1net]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/v1/health || exit 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
+  l1:
+    image: leaderless-service:latest
+    container_name: l1
+    depends_on:
+      kv1:
+        condition: service_healthy
+    environment:
+      - SERVER_PORT=8080
+      - LOCAL_KV_BASEURL=http://kv1:8081
+      - LL_PEERS=http://l2:8080,http://l3:8080,http://l4:8080,http://l5:8080
+      - NODE_ID=leaderless-node-1
+    ports:
+      - "8091:8080"
+    expose: ["8080"]
+    networks: [llmesh, kv1net]
+
+  # ===== Node 2 =====
+  kv2:
+    image: kv-store:latest
+    container_name: kv2
+    environment:
+      - SERVER_PORT=8081
+      - NODE_ID=kv-store-node-2
+    expose: ["8081"]
+    networks: [kv2net]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/v1/health || exit 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
+  l2:
+    image: leaderless-service:latest
+    container_name: l2
+    depends_on:
+      kv2:
+        condition: service_healthy
+    environment:
+      - SERVER_PORT=8080
+      - LOCAL_KV_BASEURL=http://kv2:8081
+      - LL_PEERS=http://l1:8080,http://l3:8080,http://l4:8080,http://l5:8080
+      - NODE_ID=leaderless-node-2
+    ports:
+      - "8092:8080"
+    expose: ["8080"]
+    networks: [llmesh, kv2net]
+
+  # ===== Node 3 =====
+  kv3:
+    image: kv-store:latest
+    container_name: kv3
+    environment:
+      - SERVER_PORT=8081
+      - NODE_ID=kv-store-node-3
+    expose: ["8081"]
+    networks: [kv3net]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/v1/health || exit 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
+  l3:
+    image: leaderless-service:latest
+    container_name: l3
+    depends_on:
+      kv3:
+        condition: service_healthy
+    environment:
+      - SERVER_PORT=8080
+      - LOCAL_KV_BASEURL=http://kv3:8081
+      - LL_PEERS=http://l1:8080,http://l2:8080,http://l4:8080,http://l5:8080
+      - NODE_ID=leaderless-node-3
+    ports:
+      - "8093:8080"
+    expose: ["8080"]
+    networks: [llmesh, kv3net]
+
+  # ===== Node 4 =====
+  kv4:
+    image: kv-store:latest
+    container_name: kv4
+    environment:
+      - SERVER_PORT=8081
+      - NODE_ID=kv-store-node-4
+    expose: ["8081"]
+    networks: [kv4net]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/v1/health || exit 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
+  l4:
+    image: leaderless-service:latest
+    container_name: l4
+    depends_on:
+      kv4:
+        condition: service_healthy
+    environment:
+      - SERVER_PORT=8080
+      - LOCAL_KV_BASEURL=http://kv4:8081
+      - LL_PEERS=http://l1:8080,http://l2:8080,http://l3:8080,http://l5:8080
+      - NODE_ID=leaderless-node-4
+    ports:
+      - "8094:8080"
+    expose: ["8080"]
+    networks: [llmesh, kv4net]
+
+  # ===== Node 5 =====
+  kv5:
+    image: kv-store:latest
+    container_name: kv5
+    environment:
+      - SERVER_PORT=8081
+      - NODE_ID=kv-store-node-5
+    expose: ["8081"]
+    networks: [kv5net]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/v1/health || exit 1"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+
+  l5:
+    image: leaderless-service:latest
+    container_name: l5
+    depends_on:
+      kv5:
+        condition: service_healthy
+    environment:
+      - SERVER_PORT=8080
+      - LOCAL_KV_BASEURL=http://kv5:8081
+      - LL_PEERS=http://l1:8080,http://l2:8080,http://l3:8080,http://l4:8080
+      - NODE_ID=leaderless-node-5
+    ports:
+      - "8095:8080"
+    expose: ["8080"]
+    networks: [llmesh, kv5net]
+
+networks:
+  llmesh: {}
+  kv1net: { internal: true }
+  kv2net: { internal: true }
+  kv3net: { internal: true }
+  kv4net: { internal: true }
+  kv5net: { internal: true }
