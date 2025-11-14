@@ -1,0 +1,27 @@
+spring:
+  application:
+    name: kv-leader-follower
+
+server:
+  port: ${PORT:8080}
+
+kv:
+  mode: ${MODE:LF}
+  node-id: ${NODE_ID:node-1}
+  role: ${ROLE:LEADER}
+  port: ${PORT:8080}
+
+  r: ${R:1}
+  w: ${W:5}
+  n: ${N:5}
+
+  peers: ${PEERS:}
+  leader-url: ${LEADER_URL:}
+
+  delay-leader-to-follower: ${DELAY_LEADER_TO_FOLLOWER:200}
+  delay-follower-update: ${DELAY_FOLLOWER_UPDATE:100}
+  delay-follower-read: ${DELAY_FOLLOWER_READ:50}
+
+logging:
+  level:
+    com.cs6650.kvstore: INFO

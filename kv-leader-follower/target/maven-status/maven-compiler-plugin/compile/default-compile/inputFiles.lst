@@ -1,0 +1,5 @@
+/Users/joshyu/Desktop/CS6650-A4/kv-leader-follower/src/main/java/com/cs6650/kvstore/leaderfollower/LeaderFollowerApplication.java
+/Users/joshyu/Desktop/CS6650-A4/kv-leader-follower/src/main/java/com/cs6650/kvstore/leaderfollower/config/LeaderFollowerConfig.java
+/Users/joshyu/Desktop/CS6650-A4/kv-leader-follower/src/main/java/com/cs6650/kvstore/leaderfollower/controller/KVController.java
+/Users/joshyu/Desktop/CS6650-A4/kv-leader-follower/src/main/java/com/cs6650/kvstore/leaderfollower/service/FollowerKVService.java
+/Users/joshyu/Desktop/CS6650-A4/kv-leader-follower/src/main/java/com/cs6650/kvstore/leaderfollower/service/LeaderKVService.java

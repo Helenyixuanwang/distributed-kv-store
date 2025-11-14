@@ -1,0 +1,121 @@
+version: "3.9"
+
+services:
+  # ========== Node 1 ==========
+  kv1:
+    image: kv-store:latest
+    container_name: kv1
+    environment:
+      - SERVER_PORT=8081
+      - NODE_ID=kv-store-node-1
+    expose:
+      - "8081"
+
+  l1:
+    image: leaderless-service:latest
+    container_name: l1
+    depends_on:
+      - kv1
+    environment:
+      - SERVER_PORT=8080
+      - LOCAL_KV_BASEURL=http://kv1:8081
+      - LL_PEERS=http://l2:8080,http://l3:8080,http://l4:8080,http://l5:8080
+      - NODE_ID=leaderless-node-1
+    ports:
+      - "8091:8080"
+
+  # ========== Node 2 ==========
+  kv2:
+    image: kv-store:latest
+    container_name: kv2
+    environment:
+      - SERVER_PORT=8081
+      - NODE_ID=kv-store-node-2
+    expose:
+      - "8081"
+
+  l2:
+    image: leaderless-service:latest
+    container_name: l2
+    depends_on:
+      - kv2
+    environment:
+      - SERVER_PORT=8080
+      - LOCAL_KV_BASEURL=http://kv2:8081
+      - LL_PEERS=http://l1:8080,http://l3:8080,http://l4:8080,http://l5:8080
+      - NODE_ID=leaderless-node-2
+    ports:
+      - "8092:8080"
+
+  # ========== Node 3 ==========
+  kv3:
+    image: kv-store:latest
+    container_name: kv3
+    environment:
+      - SERVER_PORT=8081
+      - NODE_ID=kv-store-node-3
+    expose:
+      - "8081"
+
+  l3:
+    image: leaderless-service:latest
+    container_name: l3
+    depends_on:
+      - kv3
+    environment:
+      - SERVER_PORT=8080
+      - LOCAL_KV_BASEURL=http://kv3:8081
+      - LL_PEERS=http://l1:8080,http://l2:8080,http://l4:8080,http://l5:8080
+      - NODE_ID=leaderless-node-3
+    ports:
+      - "8093:8080"
+
+  # ========== Node 4 ==========
+  kv4:
+    image: kv-store:latest
+    container_name: kv4
+    environment:
+      - SERVER_PORT=8081
+      - NODE_ID=kv-store-node-4
+    expose:
+      - "8081"
+
+  l4:
+    image: leaderless-service:latest
+    container_name: l4
+    depends_on:
+      - kv4
+    environment:
+      - SERVER_PORT=8080
+      - LOCAL_KV_BASEURL=http://kv4:8081
+      - LL_PEERS=http://l1:8080,http://l2:8080,http://l3:8080,http://l5:8080
+      - NODE_ID=leaderless-node-4
+    ports:
+      - "8094:8080"
+
+  # ========== Node 5 ==========
+  kv5:
+    image: kv-store:latest
+    container_name: kv5
+    environment:
+      - SERVER_PORT=8081
+      - NODE_ID=kv-store-node-5
+    expose:
+      - "8081"
+
+  l5:
+    image: leaderless-service:latest
+    container_name: l5
+    depends_on:
+      - kv5
+    environment:
+      - SERVER_PORT=8080
+      - LOCAL_KV_BASEURL=http://kv5:8081
+      - LL_PEERS=http://l1:8080,http://l2:8080,http://l3:8080,http://l4:8080
+      - NODE_ID=leaderless-node-5
+    ports:
+      - "8095:8080"
+
+networks:
+  default:
+    name: ll-net
