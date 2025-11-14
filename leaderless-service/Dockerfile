@@ -1,14 +1,25 @@
+# Runtime image for Leaderless Spring Boot service
 
-FROM maven:3.9-eclipse-temurin-17 AS build
-WORKDIR /build
-COPY . .
+FROM openjdk:17.0.1-jdk-slim
 
-RUN mvn -q -DskipTests -pl leaderless-service -am package
+# Create non-root user for security (same as A3)
+RUN addgroup --gid 1000 spring \
+ && adduser --uid 1000 --ingroup spring --shell /bin/sh --disabled-password --gecos "" spring
 
-
-FROM eclipse-temurin:17-jre
 WORKDIR /app
-ENV SERVER_PORT=8080
+
+# Copy the built jar from Maven (built outside Docker)
+# 先在 leaderless-service 模块里执行：mvn -q -DskipTests package
+COPY target/*.jar app.jar
+
+# Change ownership to non-root user
+RUN chown -R spring:spring /app
+
+USER spring
+
+# JVM memory settings for containers
+ENV JAVA_OPTS="-Xmx512m -Xms256m"
+
 EXPOSE 8080
-COPY --from=build /build/leaderless-service/target/*jar /app/app.jar
-ENTRYPOINT ["java","-jar","/app/app.jar"]
+
+ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar /app/app.jar"]

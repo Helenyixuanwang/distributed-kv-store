@@ -19,22 +19,23 @@ import java.util.concurrent.Executors;
 
 import static java.util.concurrent.CompletableFuture.supplyAsync;
 
-
 @Service
 public class CoordinatorService {
-  private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CoordinatorService.class);
+
+  private static final org.slf4j.Logger log =
+      org.slf4j.LoggerFactory.getLogger(CoordinatorService.class);
 
   private final KVService kv;
   private final List<PeerClient> peers;
   private final ExecutorService pool = Executors.newFixedThreadPool(16);
-  private static final long PEER_TIMEOUT_MS = 800;
+  private static final long PEER_TIMEOUT_MS = 800; // 复制超时
 
   public CoordinatorService(KVService kv, LlProps props) {
     this.kv = kv;
     this.peers = props.getPeers().stream().map(PeerClient::new).toList();
   }
 
-  /** R=1: local get only */
+  /** R = 1: local get only */
   public Optional<GetResponse> get(String key) {
     try {
       return Optional.ofNullable(kv.get(key));
@@ -43,7 +44,7 @@ public class CoordinatorService {
     }
   }
 
-  /** R=1: local debug read */
+  /** R = 1: local debug read */
   public Optional<GetResponse> localRead(String key) {
     try {
       return Optional.ofNullable(kv.localRead(key));
@@ -52,28 +53,23 @@ public class CoordinatorService {
     }
   }
 
-  /** W=N: local write + replicate to ALL peers */
+  /**
+   * W = N leaderless write：
+   */
   public SetResponse set(String key, SetRequest body) {
     SetResponse ack = kv.set(key, body);
+
     int peersCount = peers.size();
     int N = 1 + peersCount;
-    Integer reqW = null;
-    try {
-      reqW = (Integer) SetRequest.class.getMethod("getW").invoke(body);
-    } catch (Throwable ignore) {}
-    int defaultW = (N == 1) ? 1 : (N / 2 + 1);
-    int W = (reqW != null && reqW > 0) ? reqW : defaultW;
+    int W = N;
 
-    log.info("SET key={} N={} W={} peers={}", key, N, W, peersCount);
+    log.info("Leaderless SET start key={} N={} (1 local + {} peers) W={}",
+        key, N, peersCount, W);
 
-    long acks = 1;
-
-    if (W <= 1 || peersCount == 0) {
-      log.info("ACKS {}/{} (need W={}) -> success (short-circuit)", acks, N, W);
+    if (peersCount == 0) {
+      log.info("Leaderless SET key={} no peers configured, treat as single-node N=1,W=1", key);
       return ack;
     }
-
-
 
     ReplicateRequest payload = new ReplicateRequest();
     payload.setKey(key);
@@ -85,18 +81,29 @@ public class CoordinatorService {
         .map(pc -> supplyAsync(() -> pc.replicate(payload), pool)
             .orTimeout(PEER_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             .exceptionally(ex -> {
-              log.warn("PEER TIMEOUT/ERR key={} ex={}", key, ex.toString());
+              log.warn("Leaderless SET peer replicate failed key={} reason={}",
+                  key, ex.toString());
               return false;
-            }))
+            })
+        )
         .toList();
 
-    long ok = futures.stream().map(CompletableFuture::join).filter(Boolean::booleanValue).count();
-    acks += ok;
+    long peerOk = futures.stream()
+        .map(CompletableFuture::join)
+        .filter(Boolean::booleanValue)
+        .count();
 
-    log.info("ACKS {}/{} (need W={}) (peerOK={})", acks, N, W, ok);
+    long acks = 1 + peerOk;
+
     if (acks < W) {
-      throw new RuntimeException("W quorum not met: acks=" + acks + " < W=" + W);
+      log.warn("Leaderless SET FAILED key={} acks={}/{} (need W={}) peerSuccess={}/{}",
+          key, acks, N, W, peerOk, peersCount);
+      throw new RuntimeException(
+          "WRITE_QUORUM_NOT_MET: acks=" + acks + " < W=" + W + " (N=" + N + ")");
     }
+
+    log.info("Leaderless SET OK key={} acks={}/{} (need W={}) peerSuccess={}/{}",
+        key, acks, N, W, peerOk, peersCount);
     return ack;
   }
 }
