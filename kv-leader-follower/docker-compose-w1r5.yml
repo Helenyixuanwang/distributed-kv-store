@@ -1,0 +1,104 @@
+version: '3.8'
+
+services:
+  leader:
+    build: .
+    container_name: kv-leader-w1r5
+    ports:
+      - "8080:8080"
+    environment:
+      - MODE=LF
+      - NODE_ID=leader
+      - ROLE=LEADER
+      - PORT=8080
+      - R=5
+      - W=1
+      - N=5
+      - PEERS=http://follower1:8081,http://follower2:8082,http://follower3:8083,http://follower4:8084
+      - DELAY_LEADER_TO_FOLLOWER=200
+      - DELAY_FOLLOWER_UPDATE=100
+      - DELAY_FOLLOWER_READ=50
+    networks:
+      - kvstore-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  follower1:
+    build: .
+    container_name: kv-follower1-w1r5
+    ports:
+      - "8081:8080"
+    environment:
+      - MODE=LF
+      - NODE_ID=follower1
+      - ROLE=FOLLOWER
+      - PORT=8080
+      - LEADER_URL=http://leader:8080
+      - DELAY_FOLLOWER_UPDATE=100
+      - DELAY_FOLLOWER_READ=50
+    networks:
+      - kvstore-network
+    depends_on:
+      - leader
+
+  follower2:
+    build: .
+    container_name: kv-follower2-w1r5
+    ports:
+      - "8082:8080"
+    environment:
+      - MODE=LF
+      - NODE_ID=follower2
+      - ROLE=FOLLOWER
+      - PORT=8080
+      - LEADER_URL=http://leader:8080
+      - DELAY_FOLLOWER_UPDATE=100
+      - DELAY_FOLLOWER_READ=50
+    networks:
+      - kvstore-network
+    depends_on:
+      - leader
+
+  follower3:
+    build: .
+    container_name: kv-follower3-w1r5
+    ports:
+      - "8083:8080"
+    environment:
+      - MODE=LF
+      - NODE_ID=follower3
+      - ROLE=FOLLOWER
+      - PORT=8080
+      - LEADER_URL=http://leader:8080
+      - DELAY_FOLLOWER_UPDATE=100
+      - DELAY_FOLLOWER_READ=50
+    networks:
+      - kvstore-network
+    depends_on:
+      - leader
+
+  follower4:
+    build: .
+    container_name: kv-follower4-w1r5
+    ports:
+      - "8084:8080"
+    environment:
+      - MODE=LF
+      - NODE_ID=follower4
+      - ROLE=FOLLOWER
+      - PORT=8080
+      - LEADER_URL=http://leader:8080
+      - DELAY_FOLLOWER_UPDATE=100
+      - DELAY_FOLLOWER_READ=50
+    networks:
+      - kvstore-network
+    depends_on:
+      - leader
+
+networks:
+  kvstore-network:
+    driver: bridge

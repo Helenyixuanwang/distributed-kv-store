@@ -1,0 +1,8 @@
+com/cs6650/kvstore/leaderfollower/config/LeaderFollowerConfig$NodeRole.class
+com/cs6650/kvstore/leaderfollower/service/LeaderKVService$VersionedValue.class
+com/cs6650/kvstore/leaderfollower/service/FollowerKVService.class
+com/cs6650/kvstore/leaderfollower/LeaderFollowerApplication.class
+com/cs6650/kvstore/leaderfollower/service/FollowerKVService$VersionedValue.class
+com/cs6650/kvstore/leaderfollower/config/LeaderFollowerConfig.class
+com/cs6650/kvstore/leaderfollower/controller/KVController.class
+com/cs6650/kvstore/leaderfollower/service/LeaderKVService.class

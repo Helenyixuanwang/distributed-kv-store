@@ -8,7 +8,7 @@
     <groupId>com.cs6650</groupId>
     <artifactId>kv-store-parent</artifactId>
     <version>1.0.0</version>
-    <relativePath>../pom.xml</relativePath>
+    <relativePath>../cs6650-A4/pom.xml</relativePath>
   </parent>
 
 
