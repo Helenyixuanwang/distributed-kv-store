@@ -2,14 +2,13 @@
 
 FROM openjdk:17.0.1-jdk-slim
 
-# Create non-root user for security (same as A3)
+# Create non-root user for security
 RUN addgroup --gid 1000 spring \
  && adduser --uid 1000 --ingroup spring --shell /bin/sh --disabled-password --gecos "" spring
 
 WORKDIR /app
 
 # Copy the built jar from Maven (built outside Docker)
-# 先在 leaderless-service 模块里执行：mvn -q -DskipTests package
 COPY target/*.jar app.jar
 
 # Change ownership to non-root user

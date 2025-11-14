@@ -11,7 +11,6 @@ import java.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** 调用“对端 leaderless-service”的 /v1/internal/replicate */
 public class PeerClient {
   private static final Logger log = LoggerFactory.getLogger(PeerClient.class);
 
@@ -21,7 +20,6 @@ public class PeerClient {
   private final String baseUrl;  // e.g. http://l2:8080/
 
   public PeerClient(String baseUrl) {
-    // 统一加上结尾 /
     if (!baseUrl.endsWith("/")) {
       baseUrl = baseUrl + "/";
     }
