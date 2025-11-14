@@ -10,7 +10,7 @@
     </parent>
     <groupId>com.cs6650</groupId>
     <artifactId>kv-store</artifactId>
-    <version>0.0.1-SNAPSHOT</version>
+    <version>1.0.0</version>
     <name>kv-store</name>
     <description>kv-store</description>
     <url/>
