@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Leader node service for LF mode
- * Handles writes and coordinates replication per API contract v1.1
+ * Handles writes and coordinates replication per SPEC
  */
 @Service
 @ConditionalOnProperty(name = "kv.role", havingValue = "LEADER")
@@ -39,6 +39,11 @@ public class LeaderKVService {
 
     /**
      * PUT /v1/kv/{key} - Write with W quorum
+     *
+     * SPEC Requirements:
+     * - W=5, R=1: Wait for all 5 nodes (leader + 4 followers) before responding
+     * - W=1, R=5: Respond immediately after leader write, but still replicate async
+     * - W=3, R=3: Wait for 3 nodes total before responding
      */
     public SetResponse set(String key, SetRequest request) {
         if (key == null || key.isEmpty()) {
@@ -49,7 +54,6 @@ public class LeaderKVService {
         if (request.getVersion() != null) {
             VersionedValue existing = storage.get(key);
             if (existing != null && existing.version != request.getVersion()) {
-                // VersionMismatchException only takes expectedVersion (int)
                 throw new VersionMismatchException(request.getVersion().intValue());
             }
         }
@@ -64,21 +68,35 @@ public class LeaderKVService {
         storage.put(key, vv);
         logger.info("Leader stored {}={} v{}", key, value, version);
 
-        // Calculate required follower acks (W - 1)
-        int requiredAcks = config.getW() - 1;
+        // Calculate W (write quorum)
+        int W = config.getW();
+        int requiredFollowerAcks = W - 1; // -1 because leader already wrote
 
-        if (requiredAcks > 0) {
-            List<String> followerUrls = config.getFollowerUrls();
-            if (followerUrls == null || followerUrls.isEmpty()) {
-                logger.warn("No followers configured. Write quorum adjusted to W=1.");
-            } else {
-                int successCount = replicateToFollowers(key, value, version, timestamp, requiredAcks);
+        List<String> followerUrls = config.getFollowerUrls();
 
-                if (successCount < requiredAcks) {
-                    logger.error("Write quorum failed. Required: {}, Got: {}", requiredAcks, successCount);
-                    throw new RuntimeException("Write quorum not achieved");
-                }
+        // Handle no followers case
+        if (followerUrls == null || followerUrls.isEmpty()) {
+            logger.warn("No followers configured. Write quorum adjusted to W=1.");
+            return SetResponse.builder().version(version).build();
+        }
+
+        // CRITICAL: ALWAYS replicate to followers, regardless of W
+        // The difference is whether we WAIT for them or not
+        if (requiredFollowerAcks > 0) {
+            // W > 1: Wait for follower acknowledgments
+            logger.info("W={}: Waiting for {} follower acks before responding", W, requiredFollowerAcks);
+            int successCount = replicateToFollowersSync(key, value, version, timestamp, requiredFollowerAcks);
+
+            if (successCount < requiredFollowerAcks) {
+                logger.error("Write quorum failed. Required: {}, Got: {}", requiredFollowerAcks, successCount);
+                throw new RuntimeException("Write quorum not achieved: need " + requiredFollowerAcks +
+                        " follower acks, got " + successCount);
             }
+            logger.info("Write quorum achieved: W={}, acks={}", W, successCount + 1);
+        } else {
+            // W = 1: Replicate asynchronously, don't wait
+            logger.info("W=1: Responding immediately, replicating to followers asynchronously");
+            replicateToFollowersAsync(key, value, version, timestamp);
         }
 
         return SetResponse.builder()
@@ -88,11 +106,16 @@ public class LeaderKVService {
 
     /**
      * GET /v1/kv/{key} - Read with R quorum
+     *
+     * SPEC Requirements:
+     * - W=5, R=1: Read from leader only
+     * - W=1, R=5: Read from all 5 nodes, return most recent
+     * - W=3, R=3: Read from 3 nodes, return most recent
      */
     public GetResponse get(String key) {
         int readQuorum = config.getR();
 
-        // R=1: return leader's value directly
+        // R=1: return leader's value directly (no coordination)
         if (readQuorum == 1) {
             VersionedValue vv = storage.get(key);
             if (vv == null) {
@@ -108,12 +131,16 @@ public class LeaderKVService {
         }
 
         // R>1: read from multiple nodes, return highest version
+        logger.info("R={}: Reading from multiple nodes", readQuorum);
         List<GetResponse> responses = readFromMultipleNodes(key, readQuorum);
 
         if (responses.size() < readQuorum) {
-            throw new RuntimeException("Read quorum not achieved");
+            logger.error("Read quorum failed. Required: {}, Got: {}", readQuorum, responses.size());
+            throw new RuntimeException("Read quorum not achieved: need " + readQuorum +
+                    " responses, got " + responses.size());
         }
 
+        // Return the response with highest version
         return responses.stream()
                 .max(Comparator.comparingLong(GetResponse::getVersion))
                 .orElseThrow(() -> new KeyNotFoundException(key));
@@ -126,41 +153,39 @@ public class LeaderKVService {
         VersionedValue vv = storage.get(key);
 
         if (vv == null) {
-            // Use 4-argument constructor
             return new LocalReadResponse(key, null, null, config.getNodeId());
         }
 
-        // Use 4-argument constructor
         return new LocalReadResponse(key, vv.value, vv.version, config.getNodeId());
     }
 
     /**
-     * Replicate to followers with delays per API contract
+     * Synchronous replication - Wait for required number of acks
+     * Used for W > 1
      */
-    private int replicateToFollowers(String key, String value, long version,
-            long timestamp, int requiredAcks) {
+    private int replicateToFollowersSync(String key, String value, long version,
+                                         long timestamp, int requiredAcks) {
         List<String> followerUrls = config.getFollowerUrls();
         CountDownLatch latch = new CountDownLatch(Math.min(requiredAcks, followerUrls.size()));
         AtomicLong successCount = new AtomicLong(0);
 
-        // Use 4-argument constructor
         ReplicateRequest req = new ReplicateRequest(key, value, version, config.getNodeId());
 
         for (String followerUrl : followerUrls) {
             replicationExecutor.submit(() -> {
                 try {
-                    // CRITICAL: 200ms delay after sending (per API contract)
-                    Thread.sleep(config.getDelayLeaderToFollower());
-
                     String url = followerUrl + "/v1/internal/replicate";
                     HttpHeaders headers = new HttpHeaders();
                     headers.setContentType(MediaType.APPLICATION_JSON);
                     HttpEntity<ReplicateRequest> entity = new HttpEntity<>(req, headers);
 
+                    // Send message FIRST
                     ResponseEntity<Void> response = restTemplate.exchange(
                             url, HttpMethod.POST, entity, Void.class);
 
-                    // API contract: 204 No Content on success
+                    // SPEC: 200ms delay AFTER sending to each follower
+                    Thread.sleep(config.getDelayLeaderToFollower());
+
                     if (response.getStatusCode() == HttpStatus.NO_CONTENT) {
                         successCount.incrementAndGet();
                         logger.info("Replicated to {} successfully", followerUrl);
@@ -184,11 +209,53 @@ public class LeaderKVService {
     }
 
     /**
-     * Read from multiple nodes for R>1
+     * Asynchronous replication - Fire and forget
+     * Used for W = 1
+     */
+    private void replicateToFollowersAsync(String key, String value, long version, long timestamp) {
+        List<String> followerUrls = config.getFollowerUrls();
+        ReplicateRequest req = new ReplicateRequest(key, value, version, config.getNodeId());
+
+        for (String followerUrl : followerUrls) {
+            // Fire and forget - don't wait for response
+            replicationExecutor.submit(() -> {
+                try {
+                    String url = followerUrl + "/v1/internal/replicate";
+                    HttpHeaders headers = new HttpHeaders();
+                    headers.setContentType(MediaType.APPLICATION_JSON);
+                    HttpEntity<ReplicateRequest> entity = new HttpEntity<>(req, headers);
+
+                    // Send message
+                    ResponseEntity<Void> response = restTemplate.exchange(
+                            url, HttpMethod.POST, entity, Void.class);
+
+                    // SPEC: 200ms delay after sending
+                    Thread.sleep(config.getDelayLeaderToFollower());
+
+                    if (response.getStatusCode() == HttpStatus.NO_CONTENT) {
+                        logger.info("Async replicated to {} successfully", followerUrl);
+                    }
+                } catch (Exception e) {
+                    logger.warn("Async replication to {} failed: {}", followerUrl, e.getMessage());
+                    // Don't propagate error - this is fire-and-forget
+                }
+            });
+        }
+
+        logger.info("Async replication initiated to {} followers", followerUrls.size());
+    }
+
+    /**
+     * Read from multiple nodes for R > 1
+     * SPEC: Fetch from every node and return most recent version
      */
     private List<GetResponse> readFromMultipleNodes(String key, int readQuorum) {
         List<GetResponse> responses = Collections.synchronizedList(new ArrayList<>());
-        CountDownLatch latch = new CountDownLatch(readQuorum);
+        List<String> followerUrls = config.getFollowerUrls();
+
+        // Query ALL nodes (leader + all followers), not just readQuorum
+        int totalNodes = 1 + followerUrls.size();  // leader + followers
+        CountDownLatch latch = new CountDownLatch(totalNodes);
 
         // Read from leader first
         try {
@@ -202,38 +269,31 @@ public class LeaderKVService {
                         .node(config.getNodeId())
                         .build();
                 responses.add(response);
+                logger.info("Leader read: v{}", vv.version);
+            } else {
+                logger.warn("Leader has no value for key: {}", key);
             }
-            latch.countDown();
         } catch (Exception e) {
+            logger.error("Leader read failed: {}", e.getMessage());
+        } finally {
             latch.countDown();
         }
 
-        // Read from followers
-        List<String> followerUrls = config.getFollowerUrls();
+        // Read from ALL followers (not just readQuorum - 1)
         for (String followerUrl : followerUrls) {
-            if (responses.size() >= readQuorum) break;
-
             replicationExecutor.submit(() -> {
                 try {
-                    String url = followerUrl + "/v1/debug/local_read/" + key;
-                    ResponseEntity<LocalReadResponse> resp = restTemplate.getForEntity(
-                            url, LocalReadResponse.class);
+                    String url = followerUrl + "/v1/kv/" + key;
+                    ResponseEntity<GetResponse> resp = restTemplate.getForEntity(
+                            url, GetResponse.class);
 
-                    if (resp.getStatusCode() == HttpStatus.OK &&
-                            resp.getBody() != null &&
-                            resp.getBody().getValue() != null) {
-                        LocalReadResponse lrr = resp.getBody();
-                        GetResponse getResp = GetResponse.builder()
-                                .key(lrr.getKey())
-                                .value(lrr.getValue())
-                                .version(lrr.getVersion())
-                                .timestamp(System.currentTimeMillis())
-                                .node(lrr.getNodeId())
-                                .build();
-                        responses.add(getResp);
+                    if (resp.getStatusCode() == HttpStatus.OK && resp.getBody() != null) {
+                        responses.add(resp.getBody());
+                        logger.info("Follower {} read: v{}", followerUrl, resp.getBody().getVersion());
                     }
                 } catch (Exception e) {
-                    logger.error("Read from {} failed: {}", followerUrl, e.getMessage());
+                    // Node doesn't have the key or error - this is OK for W=1
+                    logger.warn("Read from {} failed or key not found: {}", followerUrl, e.getMessage());
                 } finally {
                     latch.countDown();
                 }
@@ -244,6 +304,16 @@ public class LeaderKVService {
             latch.await(5, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            logger.error("Read quorum interrupted", e);
+        }
+
+        logger.info("Read: queried {} nodes, got {} responses with data (R={})",
+                totalNodes, responses.size(), readQuorum);
+
+        // SPEC: Return most recent version from whatever we got
+        // Only fail if NO responses at all (true key not found)
+        if (responses.isEmpty()) {
+            throw new KeyNotFoundException(key);
         }
 
         return responses;

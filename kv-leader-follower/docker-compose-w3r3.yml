@@ -14,7 +14,8 @@ services:
       - R=3
       - W=3
       - N=5
-      - PEERS=http://follower1:8081,http://follower2:8082,http://follower3:8083,http://follower4:8084
+      - PEERS=http://follower1:8080,http://follower2:8080,http://follower3:8080,http://follower4:8080
+      - SERVER_SERVLET_CONTEXT_PATH=
       - DELAY_LEADER_TO_FOLLOWER=200
       - DELAY_FOLLOWER_UPDATE=100
       - DELAY_FOLLOWER_READ=50
@@ -38,6 +39,10 @@ services:
       - ROLE=FOLLOWER
       - PORT=8080
       - LEADER_URL=http://leader:8080
+      - R=3
+      - W=3
+      - N=5
+      - SERVER_SERVLET_CONTEXT_PATH=
       - DELAY_FOLLOWER_UPDATE=100
       - DELAY_FOLLOWER_READ=50
     networks:
@@ -56,6 +61,10 @@ services:
       - ROLE=FOLLOWER
       - PORT=8080
       - LEADER_URL=http://leader:8080
+      - R=3
+      - W=3
+      - N=5
+      - SERVER_SERVLET_CONTEXT_PATH=
       - DELAY_FOLLOWER_UPDATE=100
       - DELAY_FOLLOWER_READ=50
     networks:
@@ -74,6 +83,10 @@ services:
       - ROLE=FOLLOWER
       - PORT=8080
       - LEADER_URL=http://leader:8080
+      - R=3
+      - W=3
+      - N=5
+      - SERVER_SERVLET_CONTEXT_PATH=
       - DELAY_FOLLOWER_UPDATE=100
       - DELAY_FOLLOWER_READ=50
     networks:
@@ -92,6 +105,10 @@ services:
       - ROLE=FOLLOWER
       - PORT=8080
       - LEADER_URL=http://leader:8080
+      - R=3
+      - W=3
+      - N=5
+      - SERVER_SERVLET_CONTEXT_PATH=
       - DELAY_FOLLOWER_UPDATE=100
       - DELAY_FOLLOWER_READ=50
     networks:

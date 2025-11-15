@@ -11,25 +11,23 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.Random;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.LongAdder;
-import java.util.concurrent.ThreadLocalRandom;
-
 
 /**
  * Assignment 4 load tester for KV store (Leader-Follower & Leaderless).
  *
- * It:
+ * Key features:
  *  - Sends PUT /v1/kv/{key} and GET /v1/kv/{key}
  *  - Respects a read/write ratio (--writePercent)
- *  - Uses a small keyspace (--numKeys) to create "local-in-time" accesses
+ *  - Uses LOCAL-IN-TIME access patterns:
+ *    Option 1: Small keyspace (--numKeys) with random access
+ *    Option 2: Burst mode - write then immediately read same key (--burstReads)
  *  - Tracks latency, stale reads, and time since last write to the same key
- *  - Writes CSV with per-request metrics for offline analysis in Python
+ *  - Writes CSV with per-request metrics for offline analysis
  */
-
 public class ProductLoadClient {
 
 	// ---------- CLI args ----------
@@ -41,9 +39,11 @@ public class ProductLoadClient {
 		int timeoutMs = 4000;     // --timeoutMs
 		int writePercent = 10;    // --writePercent (0-100)
 		int numKeys = 100;        // --numKeys (small keyspace -> local in time)
+		int burstReads = 0;       // --burstReads N: after each write, do N immediate reads
 		boolean writesToAnyNode = false; // --writesToAnyNode (true for leaderless)
 		String csvPath = null;    // --csv output.csv (optional but recommended)
 		boolean noMetrics = false; // --noMetrics disables per-request metrics/CSV
+		boolean hotKeys = false;  // --hotKeys: use zipfian distribution (80/20 rule)
 	}
 
 	public static void main(String[] argv) throws Exception {
@@ -70,15 +70,19 @@ public class ProductLoadClient {
 		if (csvWriter != null) csvWriter.start();
 
 		// metrics (disabled when --noMetrics)
-		final long[] latencies = a.noMetrics ? null : new long[a.total];
+		final long[] latencies = a.noMetrics ? null : new long[a.total * (1 + a.burstReads)];
 		final AtomicInteger latIdx = a.noMetrics ? null : new AtomicInteger(0);
 		final LongAdder ok = new LongAdder();
 		final LongAdder bad = new LongAdder();
 		final LongAdder staleReads = new LongAdder();
+		final LongAdder totalOps = new LongAdder();
 
 		// per-key last write version & time (for staleness + read/write interval)
 		final AtomicLongArray lastWriteVersion = new AtomicLongArray(a.numKeys);
-		final AtomicLongArray lastWriteTimeMs  = new AtomicLongArray(a.numKeys);
+		final AtomicLongArray lastWriteTimeMs = new AtomicLongArray(a.numKeys);
+
+		// Zipfian distribution for hot keys (if enabled)
+		final double[] zipfianCDF = a.hotKeys ? computeZipfianCDF(a.numKeys, 1.0) : null;
 
 		// executor
 		ExecutorService pool = Executors.newFixedThreadPool(a.concurrency);
@@ -91,117 +95,50 @@ public class ProductLoadClient {
 		for (int i = 0; i < a.total; i++) {
 			inflight.acquire();
 			final int opIndex = i;
-			pool.execute(() -> {
-				final long t0 = a.noMetrics ? 0L : System.nanoTime();
-				int status = -1;
-				long latencyMs = -1;
-				String op = null;
-				String node = null;
-				String key = null;
-				long version = 0L;
-				int stale = 0;
-				long intervalMs = -1;
-				int isCoordinator = 0;
+			final Args args = a;
 
+			pool.execute(() -> {
 				try {
 					// choose op type
-					boolean isWrite = ThreadLocalRandom.current().nextInt(100) < a.writePercent;
-					op = isWrite ? "WRITE" : "READ";
+					boolean isWrite = ThreadLocalRandom.current().nextInt(100) < args.writePercent;
 
-					// choose key for locality
-					int keyIdx = ThreadLocalRandom.current().nextInt(a.numKeys);
-					key = "k" + keyIdx;
-
-					// choose node
-					if (isWrite) {
-						if (a.writesToAnyNode) {
-							// leaderless mode: any node may coordinate
-							node = a.nodes[ThreadLocalRandom.current().nextInt(a.nodes.length)];
-						} else {
-							// leader-follower mode: all writes -> leader
-							node = leaderBase;
-						}
+					// choose key for locality (small keyspace or hot keys)
+					int keyIdx;
+					if (zipfianCDF != null) {
+						keyIdx = sampleZipfian(zipfianCDF);
 					} else {
-						// reads can go to any node
-						node = a.nodes[ThreadLocalRandom.current().nextInt(a.nodes.length)];
+						keyIdx = ThreadLocalRandom.current().nextInt(args.numKeys);
 					}
-
-					isCoordinator = node.equals(leaderBase) ? 1 : 0;
-
-					long nowMsBefore = System.currentTimeMillis();
+					String key = "k" + keyIdx;
 
 					if (isWrite) {
-						// PUT /v1/kv/{key}
-						String url = node + "/v1/kv/" + key;
-						// simple value; actual value content doesn't matter for assignment
-						String valueJson = "{\"value\":\"v" + opIndex + "\"}";
-						HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-								.timeout(Duration.ofMillis(a.timeoutMs))
-								.header("Content-Type", "application/json")
-								.PUT(HttpRequest.BodyPublishers.ofString(valueJson))
-								.build();
+						// Perform write
+						long version = performWrite(client, args, leaderBase, key, opIndex,
+								lastWriteVersion, lastWriteTimeMs, keyIdx,
+								ok, bad, latencies, latIdx, csvQueue, totalOps);
 
-						HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
-						status = resp.statusCode();
+						// Burst reads: immediately read the same key multiple times
+						if (args.burstReads > 0 && version > 0) {
+							for (int r = 0; r < args.burstReads; r++) {
+								// Small delay to let async replication progress (but not complete)
+								Thread.sleep(ThreadLocalRandom.current().nextInt(10, 50));
 
-						if (status >= 200 && status < 300) {
-							ok.increment();
-							version = parseVersion(resp.body());
-
-							long now = System.currentTimeMillis();
-							// update per-key write state
-							lastWriteVersion.set(keyIdx, version);
-							lastWriteTimeMs.set(keyIdx, now);
-						} else {
-							bad.increment();
+								// Read from random node (including followers)
+								String readNode = args.nodes[ThreadLocalRandom.current().nextInt(args.nodes.length)];
+								performRead(client, args, leaderBase, readNode, key, keyIdx,
+										lastWriteVersion, lastWriteTimeMs,
+										ok, bad, staleReads, latencies, latIdx, csvQueue, totalOps);
+							}
 						}
 					} else {
-						// GET /v1/kv/{key}
-						String url = node + "/v1/kv/" + key;
-						HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-								.timeout(Duration.ofMillis(a.timeoutMs))
-								.GET()
-								.build();
-
-						HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
-						status = resp.statusCode();
-
-						if (status >= 200 && status < 300) {
-							ok.increment();
-							version = parseVersion(resp.body());
-
-							long now = System.currentTimeMillis();
-							long lastVer = lastWriteVersion.get(keyIdx);
-							long lastTs = lastWriteTimeMs.get(keyIdx);
-							if (lastVer > 0 && version < lastVer && !node.equals(leaderBase)) {
-								stale = 1;
-								staleReads.increment();
-							}
-							if (lastTs > 0) {
-								intervalMs = now - lastTs;
-							}
-						} else {
-							// treat non-200 as failure; no version / interval
-							bad.increment();
-						}
+						// Regular read
+						String node = args.nodes[ThreadLocalRandom.current().nextInt(args.nodes.length)];
+						performRead(client, args, leaderBase, node, key, keyIdx,
+								lastWriteVersion, lastWriteTimeMs,
+								ok, bad, staleReads, latencies, latIdx, csvQueue, totalOps);
 					}
 
-					if (!a.noMetrics) {
-						long t1 = System.nanoTime();
-						latencyMs = TimeUnit.NANOSECONDS.toMillis(t1 - t0);
-
-						int idx = latIdx.getAndIncrement();
-						if (idx < latencies.length) latencies[idx] = latencyMs;
-
-						if (csvQueue != null) {
-							long epochMs = System.currentTimeMillis();
-							csvQueue.offer(new Record(epochMs, op, node, key,
-									latencyMs, status, version, stale, intervalMs, isCoordinator));
-						}
-					}
-
-
-				} catch (IOException | InterruptedException e) {
+				} catch (Exception e) {
 					bad.increment();
 					if (e instanceof InterruptedException) {
 						Thread.currentThread().interrupt();
@@ -225,30 +162,33 @@ public class ProductLoadClient {
 
 		// compute stats (combined) when metrics enabled
 		Stats s = null;
-		if (!a.noMetrics) {
-			s = Stats.of(Arrays.copyOf(Objects.requireNonNull(latencies), Objects.requireNonNull(latIdx).get()));
+		if (!a.noMetrics && latIdx != null) {
+			s = Stats.of(Arrays.copyOf(Objects.requireNonNull(latencies), latIdx.get()));
 		}
 
 		long produceMillis = Duration.between(start, lastResponse).toMillis();
-		double produceTps = (a.total * 1000.0) / Math.max(1, produceMillis);
+		double produceTps = (totalOps.sum() * 1000.0) / Math.max(1, produceMillis);
 
 		if (a.noMetrics) {
 			System.out.printf(Locale.US,
 					"\n=== KV Load Test ===\n" +
 							"Nodes              : %s\n" +
 							"Leader             : %s\n" +
-							"Total requests     : %,d\n" +
+							"Total base ops     : %,d\n" +
+							"Burst reads/write  : %d\n" +
+							"Total actual ops   : %,d\n" +
 							"Concurrency        : %,d\n" +
 							"Timeout (ms)       : %,d\n" +
 							"Write %%            : %d%%\n" +
 							"Num keys           : %,d\n" +
-							"No-Metrics         : %s\n" +
+							"Hot keys (Zipfian) : %s\n" +
 							"Success (2xx)      : %,d\n" +
 							"Failures (!2xx/err): %,d\n" +
 							"Produce duration   : %,d ms (%.2f req/s)\n" +
 							"Stale reads        : %,d\n",
 					String.join(",", a.nodes), leaderBase,
-					a.total, a.concurrency, a.timeoutMs, a.writePercent, a.numKeys, true,
+					a.total, a.burstReads, totalOps.sum(),
+					a.concurrency, a.timeoutMs, a.writePercent, a.numKeys, a.hotKeys,
 					ok.sum(), bad.sum(), produceMillis, produceTps,
 					staleReads.sum()
 			);
@@ -257,20 +197,25 @@ public class ProductLoadClient {
 					"\n=== KV Load Test ===\n" +
 							"Nodes              : %s\n" +
 							"Leader             : %s\n" +
-							"Total requests     : %,d\n" +
+							"Total base ops     : %,d\n" +
+							"Burst reads/write  : %d\n" +
+							"Total actual ops   : %,d\n" +
 							"Concurrency        : %,d\n" +
 							"Timeout (ms)       : %,d\n" +
 							"Write %%            : %d%%\n" +
 							"Num keys           : %,d\n" +
+							"Hot keys (Zipfian) : %s\n" +
 							"Success (2xx)      : %,d\n" +
 							"Failures (!2xx/err): %,d\n" +
 							"Produce duration   : %,d ms (%.2f req/s)\n" +
 							"Latency ms (all)   : mean=%.1f  median=%.1f  p99=%.1f  min=%d  max=%d\n" +
 							"Stale reads        : %,d\n",
 					String.join(",", a.nodes), leaderBase,
-					a.total, a.concurrency, a.timeoutMs, a.writePercent, a.numKeys,
+					a.total, a.burstReads, totalOps.sum(),
+					a.concurrency, a.timeoutMs, a.writePercent, a.numKeys, a.hotKeys,
 					ok.sum(), bad.sum(), produceMillis, produceTps,
-					s.mean, s.median, s.p99, s.min, s.max,
+					s != null ? s.mean : 0, s != null ? s.median : 0,
+					s != null ? s.p99 : 0, s != null ? s.min : 0, s != null ? s.max : 0,
 					staleReads.sum()
 			);
 			if (a.csvPath != null) {
@@ -279,10 +224,157 @@ public class ProductLoadClient {
 		}
 	}
 
+	// ---------- Perform Write Operation ----------
+	private static long performWrite(HttpClient client, Args args, String leaderBase,
+									 String key, int opIndex,
+									 AtomicLongArray lastWriteVersion, AtomicLongArray lastWriteTimeMs,
+									 int keyIdx, LongAdder ok, LongAdder bad,
+									 long[] latencies, AtomicInteger latIdx,
+									 BlockingQueue<Record> csvQueue, LongAdder totalOps)
+			throws IOException, InterruptedException {
+
+		long t0 = args.noMetrics ? 0L : System.nanoTime();
+		String node;
+
+		if (args.writesToAnyNode) {
+			// leaderless mode: any node may coordinate
+			node = args.nodes[ThreadLocalRandom.current().nextInt(args.nodes.length)];
+		} else {
+			// leader-follower mode: all writes -> leader
+			node = leaderBase;
+		}
+
+		String url = node + "/v1/kv/" + key;
+		String valueJson = "{\"value\":\"v" + opIndex + "\"}";
+		HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+				.timeout(Duration.ofMillis(args.timeoutMs))
+				.header("Content-Type", "application/json")
+				.PUT(HttpRequest.BodyPublishers.ofString(valueJson))
+				.build();
+
+		HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+		int status = resp.statusCode();
+		long version = 0L;
+
+		if (status >= 200 && status < 300) {
+			ok.increment();
+			version = parseVersion(resp.body());
+			long now = System.currentTimeMillis();
+			lastWriteVersion.set(keyIdx, version);
+			lastWriteTimeMs.set(keyIdx, now);
+		} else {
+			bad.increment();
+		}
+
+		totalOps.increment();
+
+		if (!args.noMetrics) {
+			long t1 = System.nanoTime();
+			long latencyMs = TimeUnit.NANOSECONDS.toMillis(t1 - t0);
+
+			int idx = latIdx.getAndIncrement();
+			if (latencies != null && idx < latencies.length) {
+				latencies[idx] = latencyMs;
+			}
+
+			if (csvQueue != null) {
+				long epochMs = System.currentTimeMillis();
+				int isCoordinator = node.equals(leaderBase) ? 1 : 0;
+				csvQueue.offer(new Record(epochMs, "WRITE", node, key,
+						latencyMs, status, version, 0, -1, isCoordinator));
+			}
+		}
+
+		return version;
+	}
+
+	// ---------- Perform Read Operation ----------
+	private static void performRead(HttpClient client, Args args, String leaderBase,
+									String node, String key, int keyIdx,
+									AtomicLongArray lastWriteVersion, AtomicLongArray lastWriteTimeMs,
+									LongAdder ok, LongAdder bad, LongAdder staleReads,
+									long[] latencies, AtomicInteger latIdx,
+									BlockingQueue<Record> csvQueue, LongAdder totalOps)
+			throws IOException, InterruptedException {
+
+		long t0 = args.noMetrics ? 0L : System.nanoTime();
+
+		String url = node + "/v1/kv/" + key;
+		HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+				.timeout(Duration.ofMillis(args.timeoutMs))
+				.GET()
+				.build();
+
+		HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+		int status = resp.statusCode();
+		long version = 0L;
+		int stale = 0;
+		long intervalMs = -1;
+
+		if (status >= 200 && status < 300) {
+			ok.increment();
+			version = parseVersion(resp.body());
+
+			long now = System.currentTimeMillis();
+			long lastVer = lastWriteVersion.get(keyIdx);
+			long lastTs = lastWriteTimeMs.get(keyIdx);
+
+			// Check for stale read (version less than last known write)
+			if (lastVer > 0 && version < lastVer) {
+				stale = 1;
+				staleReads.increment();
+			}
+			if (lastTs > 0) {
+				intervalMs = now - lastTs;
+			}
+		} else {
+			bad.increment();
+		}
+
+		totalOps.increment();
+
+		if (!args.noMetrics) {
+			long t1 = System.nanoTime();
+			long latencyMs = TimeUnit.NANOSECONDS.toMillis(t1 - t0);
+
+			int idx = latIdx.getAndIncrement();
+			if (latencies != null && idx < latencies.length) {
+				latencies[idx] = latencyMs;
+			}
+
+			if (csvQueue != null) {
+				long epochMs = System.currentTimeMillis();
+				int isCoordinator = node.equals(leaderBase) ? 1 : 0;
+				csvQueue.offer(new Record(epochMs, "READ", node, key,
+						latencyMs, status, version, stale, intervalMs, isCoordinator));
+			}
+		}
+	}
+
+	// ---------- Zipfian distribution for hot keys ----------
+	private static double[] computeZipfianCDF(int n, double skew) {
+		double[] cdf = new double[n];
+		double sum = 0;
+		for (int i = 1; i <= n; i++) {
+			sum += 1.0 / Math.pow(i, skew);
+		}
+		double cumulative = 0;
+		for (int i = 0; i < n; i++) {
+			cumulative += (1.0 / Math.pow(i + 1, skew)) / sum;
+			cdf[i] = cumulative;
+		}
+		return cdf;
+	}
+
+	private static int sampleZipfian(double[] cdf) {
+		double r = ThreadLocalRandom.current().nextDouble();
+		for (int i = 0; i < cdf.length; i++) {
+			if (r <= cdf[i]) return i;
+		}
+		return cdf.length - 1;
+	}
 
 	// ---------- Simple JSON parsing for "version" field ----------
-	// We deliberately avoid bringing in a JSON library; this is good enough
-	// for the simple { "key":"...", "value":"...", "version":123, ... } responses.
 	private static long parseVersion(String body) {
 		if (body == null || body.isEmpty()) return 0L;
 		int idx = body.indexOf("\"version\"");
@@ -335,15 +427,15 @@ public class ProductLoadClient {
 	// ---------- CSV support ----------
 	private static final class Record {
 		final long epochMs;
-		final String op;           // READ / WRITE
-		final String node;         // base URL
-		final String key;          // key string
+		final String op;
+		final String node;
+		final String key;
 		final long latencyMs;
 		final int status;
 		final long version;
-		final int stale;           // 0 or 1
-		final long intervalMs;     // ms since last write, or -1
-		final int isCoordinator;   // 1 if node == leader, else 0
+		final int stale;
+		final long intervalMs;
+		final int isCoordinator;
 
 		static final Record POISON = new Record(-1, "", "", "", 0, 0,0,0,0,0);
 
@@ -392,7 +484,6 @@ public class ProductLoadClient {
 					);
 				}
 			} catch (IOException | InterruptedException e) {
-				// best-effort only
 				if (e instanceof InterruptedException) {
 					Thread.currentThread().interrupt();
 				}
@@ -421,6 +512,10 @@ public class ProductLoadClient {
 					a.writePercent = Integer.parseInt(args[++i]); break;
 				case "--numKeys":
 					a.numKeys = Integer.parseInt(args[++i]); break;
+				case "--burstReads":
+					a.burstReads = Integer.parseInt(args[++i]); break;
+				case "--hotKeys":
+					a.hotKeys = true; break;
 				case "--csv":
 					a.csvPath = args[++i]; break;
 				case "--writesToAnyNode":
@@ -450,19 +545,23 @@ public class ProductLoadClient {
 	private static void usageAndExit() {
 		System.err.println(
 				"Usage (Leader-Follower example):\n" +
-						"  java com.cs6650.loadclient.ProductLoadClient \\\n" +
+						"  java ProductLoadClient \\\n" +
 						"    --nodes 'http://leader:8080,http://f1:8080,http://f2:8080,http://f3:8080,http://f4:8080' \\\n" +
 						"    --leader 'http://leader:8080' \\\n" +
 						"    --writePercent 10 --numKeys 100 \\\n" +
 						"    --total 200000 --concurrency 400 \\\n" +
-						"    --csv lf-w10-r90.csv [--timeoutMs 4000] [--noMetrics]\n\n" +
+						"    --csv lf-w10-r90.csv [--timeoutMs 4000] [--burstReads 3] [--hotKeys]\n\n" +
 						"Leaderless example:\n" +
-						"  java com.cs6650.loadclient.ProductLoadClient \\\n" +
+						"  java ProductLoadClient \\\n" +
 						"    --nodes 'http://n1:8080,http://n2:8080,http://n3:8080,http://n4:8080,http://n5:8080' \\\n" +
 						"    --writesToAnyNode true \\\n" +
 						"    --writePercent 10 --numKeys 100 \\\n" +
 						"    --total 200000 --concurrency 400 \\\n" +
-						"    --csv ll-w10-r90.csv\n"
+						"    --csv ll-w10-r90.csv\n\n" +
+						"Local-in-time options:\n" +
+						"  --numKeys N       : Use small keyspace (default: 100) for temporal locality\n" +
+						"  --burstReads N    : After each write, immediately do N reads of same key\n" +
+						"  --hotKeys         : Use Zipfian distribution (80/20 rule) for key access\n"
 		);
 		System.exit(2);
 	}

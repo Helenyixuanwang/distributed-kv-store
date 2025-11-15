@@ -28,6 +28,7 @@
         <module>kv-common</module>
         <module>kv-store</module>
         <module>leaderless-service</module>
+        <module>kv-leader-follower</module>
       <!-- Person 2-4 will add their modules here later -->
     </modules>
 </project>
