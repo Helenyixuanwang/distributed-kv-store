@@ -27,8 +27,8 @@ public class CoordinatorService {
 
   private final KVService kv;
   private final List<PeerClient> peers;
-  private final ExecutorService pool = Executors.newFixedThreadPool(16);
-  private static final long PEER_TIMEOUT_MS = 800; // 复制超时
+  private final ExecutorService pool = Executors.newFixedThreadPool(32);
+  private static final long PEER_TIMEOUT_MS = 1600;
 
   public CoordinatorService(KVService kv, LlProps props) {
     this.kv = kv;

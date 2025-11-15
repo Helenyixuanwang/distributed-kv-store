@@ -45,6 +45,7 @@ public class PeerClient {
     try {
       log.info("[PeerClient] replicate to {} body={}", url, json);
       HttpResponse<String> resp = http.send(r, HttpResponse.BodyHandlers.ofString());
+      Thread.sleep(200);
       log.info("[PeerClient] peer {} responded status={} body={}",
           url, resp.statusCode(), resp.body());
       return resp.statusCode() >= 200 && resp.statusCode() < 300;

@@ -24,6 +24,11 @@ public class ReplicationController {
   public ResponseEntity<?> replicate(@RequestBody ReplicateRequest req) {
     log.info(">>> /v1/internal/replicate key={} ver={} origin={}",
         req.getKey(), req.getVersion(), req.getOriginId());
+    try {
+      Thread.sleep(100);
+    } catch (InterruptedException e) {
+      throw new RuntimeException(e);
+    }
     kv.applyReplica(req);
     return ResponseEntity.ok().build();
   }
