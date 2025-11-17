@@ -162,10 +162,6 @@ Ready for integration with Leader/Follower and replication layers
 ## Leaderless Replication Component
 
 This module implements the **leaderless coordination layer** for the distributed key–value store using a Dynamo-style consistency model.  
-Each logical node consists of two services:
-
-- **leaderless-service** — handles client `GET`/`PUT` requests and coordinates replication  
-- **kv-store (sidecar)** — stores the actual key–value data locally for that node
 
 My work focuses on implementing **R = 1** (local reads) and **W = N** (full write quorum), ensuring both functional correctness and observable consistency behaviors required by the assignment.
 
