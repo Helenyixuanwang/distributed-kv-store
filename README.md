@@ -1,166 +1,45 @@
 # cs6650-A4
 
-## NOTE:
+A distributed key-value store implementation featuring **Leader-Follower** and **Leaderless** replication architectures with configurable consistency guarantees.
 
-Check file common_API.pdf during implementation for consistency
+## Project Structure
 
-## KV-Store (kv-common & kv-store)
-
-### Overview
-This part implements the **base Key–Value Store** used as the foundation for **Leader–Follower** and **Leaderless** databases
-
-It contains two main modules:
-
-- `kv-common` - shared Java library providing DTOs, exceptions, and the KVService interface
-- `kv-store` - standalone REST service implementing the in-memory key-value store
-
-The KV Store supports unconditional writes, idempotent replication, and exposes the endpoints defined in the assignment specification.
-
-### kv-common (Library)
-The `kv-common` module defines all shared data types and interfaces used by other modules.
-
-#### Contents
-
-- **DTOs**
-  - `SetRequest` – request body for client write (`value` required, optional `version`).
-  - `GetResponse` – `{ key, value, version, timestamp, node }`.
-  - `WriteAck` – `{ version }` returned by `PUT /v1/kv/{key}`.
-  - `LocalReadResponse` – `{ key, value?, version?, nodeId }` for debug reads.
-  - `ReplicateRequest` – internal write propagation `{ key, value, version, originId? }`.
-  - `NodeStatus` – used by `/v1/health`.
-  - `ErrorResponse` – `{ error, message, expectedVersion?, details? }`.
-    
-- **Interfaces**
-  ```
-  SetResponse set(String key, SetRequest request);
-  GetResponse get(String key);
-  GetResponse localRead(String key);
-  boolean applyReplica(ReplicateRequest req);
-  ```
-- Exceptions: `KeyNotFoundException`, `VersionMismatchException`
-
-These definitions guarantee that all modules—leader, follower, or coordinator—share the same API contract.
-
-#### Usage
-Add as Maven dependency in any module:
 ```
-<dependency>
-  <groupId>com.cs6650</groupId>
-  <artifactId>kv-common</artifactId>
-  <version>1.0.0</version>
-</dependency>
+cs6650-A4/
+├── kv-common/              # Shared DTOs and interfaces
+├── kv-leader-follower/     # Leader-Follower database service
+├── kv-store/               # Core KV storage implementation
+├── leaderless-service/     # Leaderless database service
+└── load-client/            # Load testing client
 ```
 
-### kv-store (Service) 
-Implements an in-memory, thread-safe key–value store using `ConcurrentHashMap`.
-Supports unconditional writes (auto-incrementing version) and basic read operations.
+### Module Descriptions
 
-#### Endpoints
-- `PUT /v1/kv/{key}` – store or update a key’s value
-- `GET /v1/kv/{key}` – retrieve the current value
-- `GET /v1/debug/local_read/{key}` – read from the local node (for debugging)
-- `POST /v1/internal/replicate` - Apply replicated write from another node
-- `GET /v1/health` - Node status/metadata
+| Module | Description |
+|--------|-------------|
+| **kv-common** | Shared data transfer objects (DTOs), exceptions, and service interfaces used by all other modules |
+| **kv-leader-follower** | Leader-Follower distributed database with configurable W and R quorum values |
+| **kv-store** | Core key-value storage engine with versioning support |
+| **leaderless-service** | Leaderless distributed database with W=N, R=1 configuration |
+| **load-client** | Performance testing tool for measuring latency, throughput, and stale reads |
 
-#### Example
-```
-# Write
-curl -X PUT http://localhost:8080/v1/kv/test \
-  -H "Content-Type: application/json" \
-  -d '{"value":"hello world"}'
+## Key Features
 
-# Read
-curl http://localhost:8080/v1/kv/test
+- **Configurable Quorum Settings**: W=5/R=1, W=1/R=5, W=3/R=3
+- **Leaderless Replication**: W=N ensures all nodes updated before acknowledgment
+- **Stale Read Detection**: Track version numbers to identify consistency violations
+- **Simulated Network Delays**: 200ms leader-to-follower + 100ms follower processing delays
+- **Comprehensive Load Testing**: Local-in-time access patterns for realistic consistency testing
 
-# Local read (debug)
-curl http://localhost:8080/v1/debug/local_read/test
+## Quick Start
 
-# Replicate (simulate leader push)
-curl -X POST http://localhost:8080/v1/internal/replicate \
-  -H "Content-Type: application/json" \
-  -d '{"key":"test","value":"from-leader","version":5,"originId":"node-1"}'
-
-# Health check
-curl http://localhost:8080/v1/health
-```
-###  KV Core & API Implementation
-
-This module provides the **core key–value storage logic** and exposes the universal API endpoints used by all nodes (leader, follower, or leaderless).  
-It is implemented in the `kv-store` service using `InMemoryKVService` and `KVController`.
-
-#### Implementation Summary
-
-| Component | Description |
-|------------|--------------|
-| **`InMemoryKVService`** | Implements `KVService` interface. Maintains a thread-safe `ConcurrentHashMap<String, KVEntry>` for key storage. Handles unconditional writes, version incrementing, timestamp tracking, and replication application. |
-| **`KVController`** | REST controller mapping client requests to service calls. Provides endpoints defined in the shared API spec (`common_API.pdf`). |
-| **Error Handling** | Custom exception handlers for `KeyNotFoundException`, validation errors, and unexpected server errors. Returns structured JSON `ErrorResponse` objects with proper HTTP status codes (400, 404, 500). |
-
-#### Endpoints Implemented
-
-| Method | Path | Description | Returns | Status |
-|---------|------|--------------|----------|--------|
-| **PUT** | `/v1/kv/{key}` | Set or update a key’s value | `{ "version": n }` | **201 Created** |
-| **GET** | `/v1/kv/{key}` | Retrieve value + version + metadata | `{ "key","value","version","timestamp","node" }` | **200 OK** |
-| **GET** | `/v1/debug/local_read/{key}` | Local node read for debugging | `{ "key","value","version","nodeId" }` | **200 OK** |
-| **POST** | `/v1/internal/replicate` | Apply replication write from peer node | *(no body)* | **204 No Content** |
-| **GET** | `/v1/health` | Node health status | `{ "status","nodeId","mode","uptime" }` | **200 OK** |
-
-#### Error Responses
-
-| Scenario | Example Command | Response | Status |
-|-----------|-----------------|-----------|---------|
-| **Missing key** | `GET /v1/kv/unknown` | `{ "error":"NotFound","code":"KEY_NOT_FOUND","message":"Key not found" }` | 404 |
-| **Invalid JSON** | `PUT /v1/kv/test` with `{"wrongField":123}` | `{ "error":"BadRequest","message":"Invalid request body" }` | 400 |
-
-#### Local Testing
+### Build All Services
 
 ```bash
-# Build and package both modules
-mvn clean package
-
-# Run the KV Store service
-cd kv-store
-mvn spring-boot:run
-
-# Test endpoints
-curl -X PUT http://localhost:8080/v1/kv/test \
-  -H "Content-Type: application/json" \
-  -d '{"value":"hello"}'
-
-curl http://localhost:8080/v1/kv/test
-curl http://localhost:8080/v1/health
-
-Automated Tests
-
-Unit and integration tests are provided under src/test/java:
-
-Test File	Purpose
-InMemoryKVServiceTests.java	Validates set/get logic, versioning, and replication behavior
-KVControllerTests.java	Verifies REST endpoints, JSON responses, and error handling
-KvStoreApplicationTests.java	Ensures Spring context loads successfully
-
-All tests pass (mvn test → BUILD SUCCESS ✅).
-[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0
-[INFO] BUILD SUCCESS
-
- 
-✅ Deliverable Summary
-
-Implemented KV Core & API logic
-
-Verified universal endpoints per shared specification
-
-Added unit and integration tests
-
-Confirmed Maven build success (mvn clean package & mvn test)
-
-Validated all API endpoints via curl commands
-
-Ready for integration with Leader/Follower and replication layers
+mvn -pl kv-common,kv-store,kv-leader-follower,leaderless-service -am clean package -DskipTests
 ```
-## Leaderless Replication Component
 
+<<<<<<< HEAD
 This module implements the **leaderless coordination layer** for the distributed key–value store using a Dynamo-style consistency model.  
 
 My work focuses on implementing **R = 1** (local reads) and **W = N** (full write quorum), ensuring both functional correctness and observable consistency behaviors required by the assignment.
@@ -202,37 +81,103 @@ These behaviors are explicitly required and will appear in your measurements dur
 ## Leaderless Testing Instructions (Local Docker)
 
 ### Write & Verify Replication
+=======
+### Run Leader-Follower Cluster
+
 ```bash
-curl -i -X PUT 'http://localhost:8091/v1/kv/test' \
--H 'Content-Type: application/json' -d '{"value":"hello"}'
-
-
-for p in 8091 8092 8093 8094 8095; do
-curl -s "http://localhost:$p/v1/kv/test"
-done
+cd kv-leader-follower
+./start-w5r1.sh
 ```
 
-### Quorum Failure (W = N)
+### Run Leaderless Cluster
+
 ```bash
-docker stop l4
-
-curl -i -X PUT 'http://localhost:8091/v1/kv/test' \
--H 'Content-Type: application/json' -d '{"value":"after-down"}'
-
-docker start l4
+cd leaderless-service
+docker build --platform linux/arm64 -t leaderless-service:latest .
+docker-compose up -d
 ```
 
-### Local Read (R = 1)
+### Run Load Tests
+
 ```bash
-curl -s "http://localhost:8092/v1/kv/test"
-curl -s "http://localhost:8092/v1/debug/local_read/test"
+cd load-client
+mvn clean package -DskipTests
+
+java -Xms512m -Xmx1024m -jar target/load-client-1.0.0.jar \
+  --nodes "http://localhost:8080,http://localhost:8081,http://localhost:8082,http://localhost:8083,http://localhost:8084" \
+  --leader "http://localhost:8080" \
+  --writePercent 10 --numKeys 50 \
+  --total 10000 --concurrency 100 \
+  --csv results.csv
 ```
 
-### Observe Partial Writes After Failure
-```bash
-for p in 8091 8092 8093 8094 8095; do
-curl -s "http://localhost:$p/v1/kv/test"
-done
-```
+## Assignment Requirements Covered
+
+### 1. Leader-Follower Database
+- ✓ Configurable W and R values (W=5/R=1, W=1/R=5, W=3/R=3)
+- ✓ Simulated delays (200ms + 100ms)
+- ✓ Strong consistency with quorum guarantees
+
+### 2. Leaderless Database
+- ✓ W=N, R=1 configuration
+- ✓ Any node can be Write Coordinator
+- ✓ Eventual consistency with inconsistency window
+
+### 3. Load Testing
+- ✓ Local-in-time access patterns (small keyspace)
+- ✓ Stale read detection with version tracking
+- ✓ CSV output for latency analysis
+- ✓ Support for 1%, 10%, 50%, 90% write ratios
+
+### 4. Unit Tests
+- ✓ Leader-Follower consistency tests
+- ✓ Leaderless inconsistency window tests
+- ✓ `local_read` endpoint for internal testing
+
+## Detailed Documentation
+
+Each module contains its own README with specific instructions:
+
+- **kv-common/README.md** - Shared DTOs and interfaces
+- **kv-leader-follower/README.md** - Leader-Follower service setup and configuration
+- **kv-store/README.md** - Core storage implementation details
+- **leaderless-service/README.md** - Leaderless service setup and configuration
+- **load-client/README.md** - Load testing usage, code walkthrough, and graph generation
+
+## API Endpoints
+
+### Public API (All Services)
+- `PUT /v1/kv/{key}` - Write key-value pair
+- `GET /v1/kv/{key}` - Read key-value pair
+- `GET /v1/health` - Health check
+
+### Debug API
+- `GET /v1/debug/local_read/{key}` - Read local data (bypasses quorum)
+
+### Internal API (Replication)
+- `POST /v1/internal/replicate` - Receive replication updates
+
+## Performance Results
+
+See `load-client/README.md` for detailed analysis including:
+- Latency distribution graphs (reads/writes)
+- Long tail analysis (CDF plots)
+- Time interval distributions
+- Stale read statistics
+- Throughput comparisons
+
+## Architecture Highlights
+
+### Leader-Follower
+- Single leader coordinates all writes
+- Followers receive async replication
+- Quorum-based consistency guarantees
+- R + W > N ensures no stale reads
+
+### Leaderless
+- Any node can coordinate writes
+- W=N ensures all nodes updated
+- R=1 enables fast local reads
+- No single point of failure
 
 

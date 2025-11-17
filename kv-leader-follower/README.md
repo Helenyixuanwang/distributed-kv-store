@@ -20,7 +20,8 @@ Leader-Follower replication implementation for CS6650 Assignment 4.
 
 ### Build
 ```bash
-mvn clean package
+// From root directory
+mvn -pl kv-common,kv-store,leaderless-service -am clean package -DskipTests
 ```
 
 ### Run with Docker
@@ -104,6 +105,82 @@ curl -X PUT http://localhost:8080/v1/kv/test2 \
 sleep 0.05
 curl http://localhost:8082/v1/debug/local_read/test2
 ```
+
+### Leader-Follower Consistency Unit Test
+
+A comprehensive unit test suite for validating consistency guarantees in a Leader-Follower distributed KV store.
+
+#### Purpose
+
+This test validates:
+1. **Strong consistency after write acknowledgment** - reads from Leader and Followers return correct data
+2. **Inconsistency window detection** - using `local_read` endpoint to expose temporary inconsistencies during replication
+
+#### How to Run
+
+##### 1. Start the Database Cluster
+
+```bash
+./start-w1r5.sh
+```
+
+Wait for all nodes to be healthy.
+
+##### 2. Compile the Test
+
+```bash
+javac LeaderFollowerConsistencyTest.java
+```
+
+##### 3. Run the Test
+
+```bash
+java -cp . LeaderFollowerConsistencyTest
+```
+
+#### Test Cases
+
+#### Test 1: Write to Leader, Read from Leader
+- Sends `set` to Leader
+- After acknowledgment, reads from Leader
+- **Expected**: Consistent data
+
+#### Test 2: Write to Leader, Read from Follower (after ack)
+- Sends `set` to Leader
+- After acknowledgment, reads from each Follower
+- **Expected**: All Followers return consistent data
+
+#### Test 3: Expose Inconsistency Window with `local_read`
+- Starts async `set` to Leader (doesn't wait for completion)
+- Immediately sends `local_read` to Followers during update window
+- **Expected**: May show inconsistency (404 or old value) during replication window
+
+#### Test 4: Multiple Writes Consistency
+- Performs multiple sequential writes
+- Verifies consistency after each write
+- **Expected**: All writes consistent
+
+#### Test 5: Version Number Increment
+- Writes to same key multiple times
+- Verifies version numbers increment correctly
+- **Expected**: Final value matches last write
+
+#### Test 6: Concurrent Reads Consistency
+- Writes to Leader
+- Concurrent reads from all nodes
+- **Expected**: All return same consistent data
+
+### `local_read`
+
+The `local_read` endpoint (`GET /v1/debug/local_read/{key}`) bypasses consistency guarantees and returns data directly from a node's local storage. This is a "sneaky" debug endpoint used to:
+
+- Expose the inconsistency window during replication
+- Test internal database behavior
+- Validate that normal API reads (which use quorum) provide consistency
+
+**Normal read**: Uses quorum (R=5), guarantees consistency
+
+**Local read**: Returns local data immediately, may be stale
 
 ## Configuration
 
