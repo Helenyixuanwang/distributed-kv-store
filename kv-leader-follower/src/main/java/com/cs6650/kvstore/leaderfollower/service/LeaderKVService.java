@@ -35,7 +35,7 @@ public class LeaderKVService {
     @Autowired
     private RestTemplate restTemplate;
 
-    private final ExecutorService replicationExecutor = Executors.newFixedThreadPool(10);
+    private final ExecutorService replicationExecutor = Executors.newFixedThreadPool(100);
 
     /**
      * PUT /v1/kv/{key} - Write with W quorum
