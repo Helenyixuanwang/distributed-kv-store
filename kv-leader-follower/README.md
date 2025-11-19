@@ -121,7 +121,7 @@ This test validates:
 ##### 1. Start the Database Cluster
 
 ```bash
-./start-w1r5.sh
+./start-w5r1.sh
 ```
 
 Wait for all nodes to be healthy.

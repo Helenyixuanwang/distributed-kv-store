@@ -13,6 +13,7 @@ import org.springframework.web.client.RestTemplate;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -252,10 +253,11 @@ public class LeaderKVService {
     private List<GetResponse> readFromMultipleNodes(String key, int readQuorum) {
         List<GetResponse> responses = Collections.synchronizedList(new ArrayList<>());
         List<String> followerUrls = config.getFollowerUrls();
+        int totalNodes = 1 + followerUrls.size();
 
-        // Query ALL nodes (leader + all followers), not just readQuorum
-        int totalNodes = 1 + followerUrls.size();  // leader + followers
-        CountDownLatch latch = new CountDownLatch(totalNodes);
+        // Wait for readQuorum responses, not all nodes
+        CountDownLatch quorumLatch = new CountDownLatch(readQuorum);
+        AtomicInteger responseCount = new AtomicInteger(0);
 
         // Read from leader first
         try {
@@ -269,51 +271,40 @@ public class LeaderKVService {
                         .node(config.getNodeId())
                         .build();
                 responses.add(response);
-                logger.info("Leader read: v{}", vv.version);
-            } else {
-                logger.warn("Leader has no value for key: {}", key);
+                quorumLatch.countDown();
+                responseCount.incrementAndGet();
             }
         } catch (Exception e) {
             logger.error("Leader read failed: {}", e.getMessage());
-        } finally {
-            latch.countDown();
         }
 
-        // Read from ALL followers (not just readQuorum - 1)
+        // Read from followers
         for (String followerUrl : followerUrls) {
             replicationExecutor.submit(() -> {
                 try {
                     String url = followerUrl + "/v1/kv/" + key;
-                    ResponseEntity<GetResponse> resp = restTemplate.getForEntity(
-                            url, GetResponse.class);
-
+                    ResponseEntity<GetResponse> resp = restTemplate.getForEntity(url, GetResponse.class);
                     if (resp.getStatusCode() == HttpStatus.OK && resp.getBody() != null) {
                         responses.add(resp.getBody());
-                        logger.info("Follower {} read: v{}", followerUrl, resp.getBody().getVersion());
+                        if (responseCount.incrementAndGet() <= readQuorum) {
+                            quorumLatch.countDown();
+                        }
                     }
                 } catch (Exception e) {
-                    // Node doesn't have the key or error - this is OK for W=1
-                    logger.warn("Read from {} failed or key not found: {}", followerUrl, e.getMessage());
-                } finally {
-                    latch.countDown();
+                    logger.warn("Read from {} failed: {}", followerUrl, e.getMessage());
                 }
             });
         }
 
         try {
-            latch.await(5, TimeUnit.SECONDS);
+            // Only wait for R responses, not all N
+            quorumLatch.await(5, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            logger.error("Read quorum interrupted", e);
         }
 
-        logger.info("Read: queried {} nodes, got {} responses with data (R={})",
-                totalNodes, responses.size(), readQuorum);
-
-        // SPEC: Return most recent version from whatever we got
-        // Only fail if NO responses at all (true key not found)
-        if (responses.isEmpty()) {
-            throw new KeyNotFoundException(key);
+        if (responses.size() < readQuorum) {
+            throw new RuntimeException("Read quorum not achieved");
         }
 
         return responses;
