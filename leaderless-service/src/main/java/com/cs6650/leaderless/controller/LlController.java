@@ -35,6 +35,12 @@ public class LlController {
 
   @GetMapping("/kv/{key}")
   public ResponseEntity<?> get(@PathVariable String key) {
+    try {
+      Thread.sleep(50);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+
     return svc.get(key).<ResponseEntity<?>>map(ResponseEntity::ok)
         .orElseGet(() -> ResponseEntity.status(404).build());
   }

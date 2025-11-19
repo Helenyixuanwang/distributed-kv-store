@@ -67,7 +67,6 @@ for i in 0 1 2 3 4; do
     NODE_NUM=$((i + 1))
     
     # Wait a tiny bit then read
-    sleep 0.05
     
     echo "  Attempting read from Node $NODE_NUM..."
     http_code=$(curl -s -w "%{http_code}" -o /tmp/read_$$.json "$NODE/v1/kv/$TEST_KEY")
